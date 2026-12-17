@@ -49,7 +49,8 @@ class FakeBot:
                 raise RuntimeError("telegram down")
             self.channel_posts += 1
         self._id += 1
-        self.log.append(dict(kind="send", chat_id=chat_id, text=text, markup=kw.get("reply_markup")))
+        self.log.append(dict(kind="send", chat_id=chat_id, text=text, markup=kw.get("reply_markup"),
+                             entities=kw.get("entities")))
         return Msg(self._id)
 
     async def edit_message_text(self, chat_id, message_id, text, **kw):
@@ -145,14 +146,15 @@ async def db():
     await main.pool().close()
 
 
-async def mk(uid, date=None, ad_type="carrier", phone="+79990000000", force_pending=True):
+async def mk(uid, date=None, ad_type="carrier", phone="+79990000000", force_pending=True,
+             description=None):
     """
     Создаёт объявление. Без доступных публикаций оно получает статус hold; force_pending=True
     переводит такое объявление в pending, чтобы проверять правила публикации на уровне claim.
     """
     d = await billing.create_draft(main.pool(), dict(
         user_id=uid, full_name="U", cities=["Москва", "Ашхабад"], travel_date=date or future(10),
-        cargo="docs", phone=phone, ad_type=ad_type))
+        cargo="docs", phone=phone, ad_type=ad_type, description=description))
     if force_pending:
         await main.pool().execute("UPDATE drafts SET status='pending' WHERE id=$1 AND status='hold'", d)
     return d
@@ -877,3 +879,125 @@ async def test_delete_is_admin_only():
     cb = FakeCB(uid, f"pdelc:{d}")
     await main.published_delete_do(cb, bot)
     assert await status_of(d) == "published"
+
+
+# ── Описание объявления ──────────────────────────────────────────────────────
+
+DESC = "могу также передать телефоны и деньги"
+
+
+def _channel_posts(bot):
+    return [m for m in bot.log if str(m["chat_id"]) == main.CHANNEL_ID and m["kind"] == "send"]
+
+
+async def test_post_entities_show_description_as_blockquote():
+    text, ents = main._build_post_entities(
+        cities=["Москва", "Ашхабад"], travel_date="18.12.2026", cargo="docs",
+        phone="+79013720934", custom_username=None, description=DESC)
+    q = [e for e in ents if e.type == "blockquote"]
+    assert len(q) == 1
+    u16 = text.encode("utf-16-le")
+    assert u16[q[0].offset * 2:(q[0].offset + q[0].length) * 2].decode("utf-16-le") == DESC
+    assert text.index(DESC) > text.index("+79013720934") and text.index(DESC) < text.index("Создать объявление")
+
+    plain, ents2 = main._build_post_entities(
+        cities=["Москва", "Ашхабад"], travel_date="18.12.2026", cargo="docs",
+        phone="+79013720934", custom_username=None)
+    assert not any(e.type == "blockquote" for e in ents2) and DESC not in plain
+
+
+async def test_expired_post_keeps_description_inside_strikethrough():
+    text, ents = main._build_post_entities(
+        cities=["Москва", "Ашхабад"], travel_date="18.12.2026", cargo="docs", phone="+7901",
+        custom_username=None, expired=True, ad_type="seeker", description=DESC)
+    strike = [e for e in ents if e.type == "strikethrough"][0]
+    u16 = text.encode("utf-16-le")
+    covered = u16[strike.offset * 2:(strike.offset + strike.length) * 2].decode("utf-16-le")
+    assert DESC in covered
+
+
+async def test_preview_and_admin_notification_show_description_quote():
+    for lang in ("ru", "tk"):
+        assert "<blockquote>" + DESC + "</blockquote>" in main.build_preview(
+            ["Москва", "Ашхабад"], "18.12.2026", "docs", "+7901", None, lang=lang, description=DESC)
+    assert "<blockquote>" not in main.build_preview(["Москва", "Ашхабад"], "18.12.2026", "docs", "+7901", None)
+    assert "<blockquote>&lt;b&gt;" in main.build_preview(
+        ["Москва", "Ашхабад"], "18.12.2026", "docs", "+7901", None, description="<b>x</b>")
+    note = main.build_admin_notification(1, "U", 5, None, ["Москва", "Ашхабад"], "18.12.2026", "docs",
+                                         "+7901", None, description=DESC)
+    assert DESC in note
+
+
+async def test_admin_keyboard_has_publish_without_description_only_with_description():
+    assert _cbs(main.kb_admin(5)) == ["publish:5", "sched:5", "reject:5"]
+    assert _cbs(main.kb_admin(5, True)) == ["publish:5", "publishnd:5", "sched:5", "reject:5"]
+
+
+async def test_description_is_saved_and_published_in_channel():
+    uid, bot = new_uid(), FakeBot()
+    d = await mk(uid, description=DESC)
+    assert (await main.get_draft(d))["description"] == DESC
+    assert (await publish(bot, d))["status"] == "published"
+    post = _channel_posts(bot)[0]
+    assert DESC in post["text"] and any(e.type == "blockquote" for e in post["entities"])
+
+
+async def test_publish_without_description_keeps_ad_and_drops_description():
+    uid, bot = new_uid(), FakeBot()
+    d = await mk(uid, description=DESC)
+    cb = FakeCB(1, f"publishnd:{d}")
+    await main.publish_draft_without_description(cb, bot)
+    row = await main.get_draft(d)
+    assert row["status"] == "published" and row["description"] is None
+    post = _channel_posts(bot)[0]
+    assert DESC not in post["text"] and not any(e.type == "blockquote" for e in post["entities"])
+    assert "без описания" in cb.message.replies[-1]
+
+
+async def test_publish_without_description_failed_claim_keeps_description():
+    uid, bot = new_uid(), FakeBot()
+    d = await mk(uid, description=DESC, date=past(1))          # дата поездки прошла → claim откажет
+    await main.publish_draft_without_description(FakeCB(1, f"publishnd:{d}"), bot)
+    assert bot.channel_posts == 0
+    assert (await main.get_draft(d))["description"] == DESC
+
+
+async def test_publishnd_is_admin_only():
+    uid, bot = new_uid(), FakeBot()
+    d = await mk(uid, description=DESC)
+    await main.publish_draft_without_description(FakeCB(uid, f"publishnd:{d}"), bot)
+    assert await status_of(d) == "pending" and (await main.get_draft(d))["description"] == DESC
+
+
+class FakeTextMsg:
+    def __init__(self, uid, text):
+        self.text, self.from_user, self.chat, self.message_id = text, FakeUser(uid), FakeChat(uid), 900
+
+
+async def test_description_step_validates_length_and_goes_to_preview():
+    uid, bot = new_uid(), FakeBot()
+    st = FakeState({"ad_type": "carrier", "cities": ["Москва", "Ашхабад"], "travel_date": future(5),
+                    "cargo": "docs", "phone": "+79990000000", "custom_username": None})
+    await main.get_description(FakeTextMsg(uid, "x" * (main.DESCRIPTION_MAX + 1)), st, bot)
+    assert "description" not in st.d and "160" in bot.to(uid)[-1]["text"]
+    await main.get_description(FakeTextMsg(uid, "  могу  передать\nпосылки "), st, bot)
+    assert st.d["description"] == "могу передать посылки"
+    assert "<blockquote>могу передать посылки</blockquote>" in bot.to(uid)[-1]["text"]
+    assert "carrier:preview" in st.d["nav_stack"]
+
+
+async def test_skip_description_shows_preview_without_quote():
+    uid, bot = new_uid(), FakeBot()
+    st = FakeState({"ad_type": "seeker", "seeker_origin": "Москва", "seeker_dest": "Ашхабад",
+                    "seeker_days": "В ближайшие 10 дней", "seeker_days_num": 10, "seeker_cargo": "docs",
+                    "seeker_phone": "+79990000000", "description": "старое"})
+    await main.skip_description(FakeCB(uid, "skip_description"), st, bot)
+    assert st.d["description"] is None
+    assert "<blockquote>" not in bot.to(uid)[-1]["text"] and "seeker:preview" in st.d["nav_stack"]
+
+
+async def test_locale_keys_for_description_exist_in_both_languages():
+    from locales import TEXTS
+    for k in ("ask_description", "description_invalid"):
+        assert k in TEXTS["ru"] and k in TEXTS["tk"]
+    assert set(TEXTS["ru"]) == set(TEXTS["tk"])
