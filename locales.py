@@ -198,6 +198,8 @@ TEXTS: dict[str, dict[str, str]] = {
 
         # ── Username ──────────────────────────────────────────────────────
         "ask_username":        "Отправьте ваш @username (необязательно)",
+        "ask_description":     "Добавьте описание к объявлению (необязательно).\n\nНапример: «Могу также передать телефоны и деньги»",
+        "description_invalid": "❌ Описание должно быть текстом до {max} символов.\n\nОтправьте ещё раз или пропустите:",
         "btn_skip":            "Пропустить ➡️",
         "username_invalid":    "❌ Неверный username. Допустимы латинские буквы, цифры и _ (3–32 символа).\n\nПопробуйте ещё раз или пропустите:",
 
@@ -389,6 +391,8 @@ TEXTS: dict[str, dict[str, str]] = {
         ),
 
         "ask_username":        "Öz @username-ňizi iberiň (hökman däl)",
+        "ask_description":     "Bildirişe düşündiriş goşuň (hökman däl).\n\nMysal üçin: «Telefon we pul hem alyp bilerin»",
+        "description_invalid": "❌ Düşündiriş tekst bolmaly we {max} nyşandan köp bolmaly däl.\n\nGaýtadan iberiň ýa-da geçiň:",
         "btn_skip":            "Geç ➡️",
         "username_invalid":    "❌ Nädogry username. Diňe latyn harplary, sanlar we _ rugsat berilýär (3–32 nyşan).\n\nGaýtadan synanyşyň ýa-da geçiň:",
 

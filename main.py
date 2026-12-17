@@ -230,8 +230,9 @@ def _build_post_entities(
     phone: str, custom_username: Optional[str],
     expired: bool = False,
     ad_type: str = "carrier",
+    description: Optional[str] = None,
 ) -> tuple[str, list[MessageEntity]]:
-    """Полный пост для канала (с контактами)."""
+    """Полный пост для канала (с контактами). Описание — цитатой (blockquote) в конце."""
     b = EntityBuilder()
 
     def _carrier_body(b: EntityBuilder) -> None:
@@ -256,7 +257,13 @@ def _build_post_entities(
             b.t("\n")
             entity_emoji(b, "telegram").t(f" @{custom_username}")
 
-    _body = _seeker_body if ad_type == "seeker" else _carrier_body
+    def _with_description(b: EntityBuilder) -> None:
+        (_seeker_body if ad_type == "seeker" else _carrier_body)(b)
+        if description:
+            b.t("\n\n")
+            b.apply("blockquote", lambda bb: bb.t(description))
+
+    _body = _with_description
 
     if expired:
         b.apply("strikethrough", _body)
@@ -312,6 +319,9 @@ def _build_group_post_entities(
 
 # ── FSM ───────────────────────────────────────────────────────────────────────
 
+DESCRIPTION_MAX = 160   # максимальная длина описания объявления (символов)
+
+
 class Form(StatesGroup):
     # Общие
     choosing_language = State()
@@ -323,6 +333,7 @@ class Form(StatesGroup):
     cargo           = State()
     phone           = State()
     custom_username = State()
+    description     = State()      # описание — общий шаг для обоих типов объявлений
     # Ищу попутчика (seeker)
     seeker_origin   = State()
     seeker_dest     = State()
@@ -936,10 +947,16 @@ def format_route_flags(cities: list[str], lang: Optional[str] = None) -> str:
 
 # ── Post builders (HTML, для личных сообщений в боте) ─────────────────────────
 
+def _desc_html(description: Optional[str]) -> str:
+    """Описание объявления цитатой (HTML) — пустая строка, если описания нет."""
+    return f"\n\n<blockquote>{esc(description)}</blockquote>" if description else ""
+
+
 def _post_body(cities: list[str], travel_date: str, cargo: str,
                phone: str, custom_username: Optional[str],
                ad_type: str = "carrier",
-               lang: Optional[str] = None) -> str:
+               lang: Optional[str] = None,
+               description: Optional[str] = None) -> str:
     """
     lang=None — канонический русский, используется ТОЛЬКО для итогового поста
     в канале/группах (весь текст, включая подписи "Лечу"/"Возьму"/города,
@@ -958,14 +975,14 @@ def _post_body(cities: list[str], travel_date: str, cargo: str,
                 f"<b>{route}</b>\n\n"
                 f"{e('calendar_alt')} {esc(travel_date)}\n\n"
                 f"{e('package')} Нужно передать {cargo_lines(cargo)}\n\n"
-                f"{e('mobile')} {esc(phone)}{tg_line}"
+                f"{e('mobile')} {esc(phone)}{tg_line}{_desc_html(description)}"
             )
         return (
             f"{e('plane')} <b>Лечу</b>\n\n"
             f"<b>{route}</b>\n\n"
             f"{e('calendar')} {esc(travel_date)}\n\n"
             f"{e('package')} Возьму {cargo_lines(cargo)}\n\n"
-            f"{e('phone')} {esc(phone)}{tg_line}"
+            f"{e('phone')} {esc(phone)}{tg_line}{_desc_html(description)}"
         )
 
     # Превью автору — все подписи переведены на его язык.
@@ -975,23 +992,25 @@ def _post_body(cities: list[str], travel_date: str, cargo: str,
             f"<b>{route}</b>\n\n"
             f"{e('calendar_alt')} {esc(travel_date)}\n\n"
             f"{e('package')} {t(lang, 'preview_deliver_docs')} {cargo_lines_i18n(lang, cargo)}\n\n"
-            f"{e('mobile')} {esc(phone)}{tg_line}"
+            f"{e('mobile')} {esc(phone)}{tg_line}{_desc_html(description)}"
         )
     return (
         f"{e('plane')} <b>{t(lang, 'preview_carrier_title')}</b>\n\n"
         f"<b>{route}</b>\n\n"
         f"{e('calendar')} {esc(travel_date)}\n\n"
         f"{e('package')} {t(lang, 'preview_take_docs')} {cargo_lines_i18n(lang, cargo)}\n\n"
-        f"{e('phone')} {esc(phone)}{tg_line}"
+        f"{e('phone')} {esc(phone)}{tg_line}{_desc_html(description)}"
     )
 
 
 def build_preview(cities: list[str], travel_date: str, cargo: str,
                   phone: str, custom_username: Optional[str],
                   ad_type: str = "carrier",
-                  lang: str = DEFAULT_LANG) -> str:
+                  lang: str = DEFAULT_LANG,
+                  description: Optional[str] = None) -> str:
     """Превью автору перед подтверждением — переведено на язык автора."""
-    return _post_body(cities, travel_date, cargo, phone, custom_username, ad_type, lang=lang)
+    return _post_body(cities, travel_date, cargo, phone, custom_username, ad_type, lang=lang,
+                      description=description)
 
 
 def build_admin_notification(
@@ -1000,6 +1019,7 @@ def build_admin_notification(
     phone: str, custom_username: Optional[str],
     ad_type: str = "carrier",
     funding: Optional[str] = None,
+    description: Optional[str] = None,
 ) -> str:
     uname      = f"@{esc(tg_username)}" if tg_username else "—"
     fund_line  = f"\n💰 Публикация: {'платная' if funding == 'paid' else 'бесплатная'}" if funding else ""
@@ -1011,7 +1031,8 @@ def build_admin_notification(
         f"{e('id_card')} ID: <code>{user_id}</code>\n"
         f"📱 Username: {uname}{fund_line}\n\n"
         f"{sep}\n\n"
-        + build_preview(cities, travel_date, cargo, phone, custom_username, ad_type)
+        + build_preview(cities, travel_date, cargo, phone, custom_username, ad_type,
+                        description=description)
         + f"\n\n{sep}"
     )
 
@@ -1101,6 +1122,12 @@ def kb_skip(lang: str) -> InlineKeyboardMarkup:
     ]])
 
 
+def kb_skip_description(lang: str) -> InlineKeyboardMarkup:
+    return kb_with_back(lang, [[
+        InlineKeyboardButton(text=t(lang, "btn_skip"), callback_data="skip_description"),
+    ]])
+
+
 def kb_confirm(lang: str) -> InlineKeyboardMarkup:
     return kb_with_back(lang, [[
         InlineKeyboardButton(text=t(lang, "btn_confirm"), callback_data="confirm:yes"),
@@ -1114,12 +1141,16 @@ def kb_back_only(lang: str) -> InlineKeyboardMarkup:
     return kb_with_back(lang, [])
 
 
-def kb_admin(draft_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📢 Опубликовать",              callback_data=f"publish:{draft_id}")],
+def kb_admin(draft_id: int, has_description: bool = False) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton(text="📢 Опубликовать", callback_data=f"publish:{draft_id}")]]
+    if has_description:
+        rows.append([InlineKeyboardButton(text="✂️ Опубликовать без описания",
+                                          callback_data=f"publishnd:{draft_id}")])
+    rows += [
         [InlineKeyboardButton(text=f"{raw('clock')} Отложить",     callback_data=f"sched:{draft_id}")],
         [InlineKeyboardButton(text=f"{raw('cross')} Отклонить",    callback_data=f"reject:{draft_id}")],
-    ])
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _sched_hours(day_offset: int) -> list[int]:
@@ -1365,6 +1396,7 @@ async def _do_publish(bot: Bot, draft: asyncpg.Record) -> tuple[Optional[int], s
             custom_username=draft["custom_username"],
             expired=False,
             ad_type=draft["ad_type"] or "carrier",
+            description=draft["description"],
         )
         msg = await bot.send_message(
             CHANNEL_ID, text,
@@ -1462,6 +1494,7 @@ async def _expire_channel_post(bot: Bot, row: asyncpg.Record) -> None:
             custom_username=row["custom_username"],
             expired=True,
             ad_type=ad_type,
+            description=row["description"],
         )
         if row["channel_msg_id"]:
             await bot.edit_message_text(
@@ -1514,7 +1547,7 @@ def _claim_fail_text(claim: "billing.ClaimResult") -> str:
     }.get(claim.code, f"Публикация невозможна ({claim.code}).")
 
 
-async def _execute_publication(bot: Bot, draft_id: int) -> dict[str, Any]:
+async def _execute_publication(bot: Bot, draft_id: int, strip_description: bool = False) -> dict[str, Any]:
     """
     Единственный путь публикации объявления в канал (ручной и отложенной):
       1. billing.claim_publication — проверки и атомарный захват;
@@ -1527,6 +1560,11 @@ async def _execute_publication(bot: Bot, draft_id: int) -> dict[str, Any]:
     if not claim.ok:
         return {"status": "claim_failed", "claim": claim}
     draft = claim.draft
+    if strip_description and draft["description"]:
+        # админ публикует без описания: убираем его только после успешного claim
+        async with pool().acquire() as conn:
+            await conn.execute("UPDATE drafts SET description=NULL WHERE id=$1", draft_id)
+        draft = await get_draft(draft_id)
 
     channel_msg_id, err = await _do_publish(bot, draft)
     if not channel_msg_id:
@@ -1598,14 +1636,14 @@ async def scheduler_loop(bot: Bot) -> None:
                     await clear_scheduled(draft_id)
                     await _notify_admins(
                         bot, f"⚠️ Отложенная публикация №{draft_id} отменена: {_claim_fail_text(claim)}",
-                        markup=kb_admin(draft_id) if claim.code in ("no_balance", "no_free") else None)
+                        markup=kb_admin(draft_id, bool(row["description"])) if claim.code in ("no_balance", "no_free") else None)
                     continue
                 # ошибка Telegram или БД: баланс не тронут, расписание снимаем, чтобы не повторять каждую минуту
                 await clear_scheduled(draft_id)
                 await _notify_admins(
                     bot, f"❌ Ошибка отложенной публикации №{draft_id}: {esc(res.get('err', ''))}\n"
                          "Баланс не списан. Повторите вручную.",
-                    markup=kb_admin(draft_id))
+                    markup=kb_admin(draft_id, bool(row["description"])))
             except Exception as ex:
                 logger.exception("Scheduler publish crashed (draft %s): %s", draft_id, ex)
 
@@ -2256,9 +2294,9 @@ async def seeker_get_phone(message: Message, state: FSMContext, bot: Bot) -> Non
 async def seeker_skip_username(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
     await callback.answer()
     await state.update_data(seeker_username=None)
-    await push_screen(state, "seeker:preview")
-    await _show_seeker_preview(callback.message.chat.id, state, bot,
-                               old_id=callback.message.message_id)
+    lang = await get_user_lang(callback.from_user.id)
+    await _ask_description(bot, callback.message.chat.id, state, lang,
+                           old_id=callback.message.message_id)
 
 
 @router.message(Form.seeker_username)
@@ -2273,8 +2311,7 @@ async def seeker_get_username(message: Message, state: FSMContext, bot: Bot) -> 
         )
         return
     await state.update_data(seeker_username=raw)
-    await push_screen(state, "seeker:preview")
-    await _show_seeker_preview(message.chat.id, state, bot, prev_user_msg=True)
+    await _ask_description(bot, message.chat.id, state, lang, user_msg=True)
 
 
 async def _show_seeker_preview(
@@ -2289,6 +2326,7 @@ async def _show_seeker_preview(
     cargo    = data.get("seeker_cargo", "docs")
     phone    = data.get("seeker_phone", "")
     cuname   = data.get("seeker_username")
+    desc     = data.get("description")
 
     # Превью автору: показываем переведённую метку срока ("В ближайшие N
     # дней" -> "Indiki N günde"), а не канонический русский days_lbl.
@@ -2296,7 +2334,8 @@ async def _show_seeker_preview(
     # и используется таким же в итоговом посте канала — это не трогаем.
     preview_days = t(lang, f"days_{days_num}") if days_num else days_lbl
 
-    preview = build_preview(cities, preview_days, cargo, phone, cuname, ad_type="seeker", lang=lang)
+    preview = build_preview(cities, preview_days, cargo, phone, cuname, ad_type="seeker", lang=lang,
+                            description=desc)
     text    = t(lang, "preview_check_ad") + preview
 
     if prev_user_msg:
@@ -2596,14 +2635,9 @@ async def skip_username(callback: CallbackQuery, state: FSMContext, bot: Bot) ->
     lang = await get_user_lang(callback.from_user.id)
     await state.update_data(custom_username=None)
     await cleanup_aux(bot, callback.message.chat.id, state)
-    await push_screen(state, "carrier:preview")
     data = await state.get_data()
-    sent = await replace_bot_msg(
-        bot, callback.message.chat.id,
-        data.get("bot_msg_id") or callback.message.message_id,
-        _preview_text(lang, data), markup=kb_confirm(lang),
-    )
-    await state.update_data(bot_msg_id=sent.message_id)
+    await _ask_description(bot, callback.message.chat.id, state, lang,
+                           old_id=data.get("bot_msg_id") or callback.message.message_id)
 
 
 @router.message(Form.custom_username)
@@ -2618,9 +2652,7 @@ async def get_username(message: Message, state: FSMContext, bot: Bot) -> None:
         )
         return
     await state.update_data(custom_username=raw)
-    await push_screen(state, "carrier:preview")
-    data = await state.get_data()
-    await after_user_msg(bot, message.chat.id, state, _preview_text(lang, data), markup=kb_confirm(lang))
+    await _ask_description(bot, message.chat.id, state, lang, user_msg=True)
 
 
 def _preview_text(lang: str, data: dict) -> str:
@@ -2636,8 +2668,64 @@ def _preview_text(lang: str, data: dict) -> str:
             custom_username=data.get("custom_username"),
             ad_type=data.get("ad_type", "carrier"),
             lang=lang,
+            description=data.get("description"),
         )
     )
+
+
+# ── Описание объявления (необязательный шаг после username, общий для обоих типов) ──
+
+async def _ask_description(bot: Bot, chat_id: int, state: FSMContext, lang: str,
+                           old_id: Optional[int] = None, user_msg: bool = False) -> None:
+    """Экран ввода описания. Родитель: carrier:username / seeker:username."""
+    await state.set_state(Form.description)
+    await push_screen(state, "description")
+    if user_msg:
+        sent = await after_user_msg(bot, chat_id, state, t(lang, "ask_description"),
+                                    markup=kb_skip_description(lang))
+    else:
+        oid = old_id or (await state.get_data()).get("bot_msg_id")
+        sent = await replace_bot_msg(bot, chat_id, oid, t(lang, "ask_description"),
+                                     markup=kb_skip_description(lang))
+    await state.update_data(bot_msg_id=sent.message_id)
+
+
+async def _show_preview(bot: Bot, chat_id: int, state: FSMContext,
+                        old_id: Optional[int] = None, user_msg: bool = False) -> None:
+    """Превью объявления перед подтверждением (оба типа)."""
+    data = await state.get_data()
+    await push_screen(state, "seeker:preview" if data.get("ad_type") == "seeker" else "carrier:preview")
+    if data.get("ad_type") == "seeker":
+        await _show_seeker_preview(chat_id, state, bot, old_id=old_id, prev_user_msg=user_msg)
+        return
+    lang = await get_user_lang(chat_id)
+    text = _preview_text(lang, data)
+    if user_msg:
+        sent = await after_user_msg(bot, chat_id, state, text, markup=kb_confirm(lang))
+    else:
+        sent = await replace_bot_msg(bot, chat_id, old_id or data.get("bot_msg_id"), text,
+                                     markup=kb_confirm(lang))
+    await state.update_data(bot_msg_id=sent.message_id)
+
+
+@router.callback_query(Form.description, F.data == "skip_description")
+async def skip_description(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
+    await callback.answer()
+    await state.update_data(description=None)
+    await _show_preview(bot, callback.message.chat.id, state, old_id=callback.message.message_id)
+
+
+@router.message(Form.description)
+async def get_description(message: Message, state: FSMContext, bot: Bot) -> None:
+    lang = await get_user_lang(message.from_user.id)
+    text = " ".join((message.text or "").split())      # переносы и лишние пробелы → один пробел
+    if not text or len(text) > DESCRIPTION_MAX:
+        await after_user_msg(bot, message.chat.id, state,
+                             t(lang, "description_invalid", max=DESCRIPTION_MAX),
+                             markup=kb_skip_description(lang))
+        return
+    await state.update_data(description=text)
+    await _show_preview(bot, message.chat.id, state, user_msg=True)
 
 
 # Начать заново — сбрасывает весь прогресс (не Back!), возвращает к выбору
@@ -2673,6 +2761,7 @@ async def confirm_yes(callback: CallbackQuery, state: FSMContext, bot: Bot) -> N
         phone    = data.get("phone", "")
         cuname   = data.get("custom_username")
 
+    description = data.get("description")
     lang = await get_user_lang(callback.from_user.id)
     if not cities or not travel_d or not phone:
         await callback.answer(t(lang, "data_lost_restart"), show_alert=True)
@@ -2694,6 +2783,7 @@ async def confirm_yes(callback: CallbackQuery, state: FSMContext, bot: Bot) -> N
             "cargo":           cargo,
             "phone":           phone,
             "ad_type":         ad_type,
+            "description":     description,
         })
     except billing.PendingDuplicate as dup:
         dup_row = await get_draft(dup.draft_id)
@@ -2788,8 +2878,10 @@ async def go_back(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
         await push_screen(state, "carrier:username")
         sent = await replace_bot_msg(bot, chat_id, old_id, t(lang, "ask_username"), markup=kb_skip(lang))
         await state.update_data(bot_msg_id=sent.message_id)
+    elif prev == "description":
+        await _ask_description(bot, chat_id, state, lang, old_id=old_id)
     elif prev == "carrier:preview":
-        await state.set_state(Form.custom_username)  # confirm — не отдельный Form.state
+        await state.set_state(Form.description)  # confirm — не отдельный Form.state
         await push_screen(state, "carrier:preview")
         sent = await replace_bot_msg(bot, chat_id, old_id, _preview_text(lang, data), markup=kb_confirm(lang))
         await state.update_data(bot_msg_id=sent.message_id)
@@ -2811,7 +2903,7 @@ async def go_back(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
         sent = await replace_bot_msg(bot, chat_id, old_id, t(lang, "ask_username"), markup=kb_skip(lang))
         await state.update_data(bot_msg_id=sent.message_id)
     elif prev == "seeker:preview":
-        await state.set_state(Form.seeker_username)  # confirm — не отдельный Form.state
+        await state.set_state(Form.description)  # confirm — не отдельный Form.state
         await push_screen(state, "seeker:preview")
         await _show_seeker_preview(chat_id, state, bot, old_id=old_id)
     else:
@@ -2918,8 +3010,10 @@ async def sched_back_to_main(callback: CallbackQuery) -> None:
         return
     draft_id = int(callback.data.split(":")[1])
     await callback.answer()
+    draft = await get_draft(draft_id)
     try:
-        await callback.message.edit_reply_markup(reply_markup=kb_admin(draft_id))
+        await callback.message.edit_reply_markup(
+            reply_markup=kb_admin(draft_id, bool(draft and draft["description"])))
     except Exception:
         pass
 
@@ -2978,6 +3072,16 @@ async def reject_draft(callback: CallbackQuery, bot: Bot) -> None:
 
 @router.callback_query(F.data.startswith("publish:"))
 async def publish_draft(callback: CallbackQuery, bot: Bot) -> None:
+    await _admin_publish(callback, bot, strip_description=False)
+
+
+@router.callback_query(F.data.startswith("publishnd:"))
+async def publish_draft_without_description(callback: CallbackQuery, bot: Bot) -> None:
+    """Публикация без описания: объявление не отклоняется, описание просто не попадает в пост."""
+    await _admin_publish(callback, bot, strip_description=True)
+
+
+async def _admin_publish(callback: CallbackQuery, bot: Bot, strip_description: bool) -> None:
     """Публикация одного объявления. Все проверки выполняются в billing.claim_publication
     в момент нажатия; повторное или параллельное нажатие ничего не продублирует и не спишет."""
     if callback.from_user.id not in ADMIN_IDS:
@@ -2985,7 +3089,7 @@ async def publish_draft(callback: CallbackQuery, bot: Bot) -> None:
         return
 
     draft_id = int(callback.data.split(":")[1])
-    res = await _execute_publication(bot, draft_id)
+    res = await _execute_publication(bot, draft_id, strip_description=strip_description)
 
     if res["status"] == "claim_failed":
         claim = res["claim"]
@@ -3016,8 +3120,9 @@ async def publish_draft(callback: CallbackQuery, bot: Bot) -> None:
         extra = f" Списана 1 платная публикация, остаток: {fin['balance']}."
     elif fin.get("funding") == "free":
         extra = " Бесплатная публикация (платный баланс не тронут)."
+    note = " без описания" if strip_description else ""
     await callback.message.reply(
-        f"{raw('check')} Объявление №{draft_id} опубликовано.{extra}",
+        f"{raw('check')} Объявление №{draft_id} опубликовано{note}.{extra}",
         reply_markup=kb_published_admin(draft_id, res["channel_msg_id"]),
     )
 
@@ -3158,9 +3263,9 @@ async def _submit_to_moderation(bot: Bot, row: asyncpg.Record) -> None:
         draft_id=int(row["id"]), full_name=row["full_name"] or "Пользователь", user_id=int(row["user_id"]),
         tg_username=row["tg_username"], cities=parse_route(row), travel_date=str(row["travel_date"]),
         cargo=str(row["cargo"]), phone=str(row["phone"] or ""), custom_username=row["custom_username"],
-        ad_type=row["ad_type"] or "carrier", funding=row["funding"],
+        ad_type=row["ad_type"] or "carrier", funding=row["funding"], description=row["description"],
     )
-    await _notify_admins(bot, text, markup=kb_admin(int(row["id"])))
+    await _notify_admins(bot, text, markup=kb_admin(int(row["id"]), bool(row["description"])))
 
 
 async def _readiness_line(row: asyncpg.Record) -> str:
@@ -3592,11 +3697,11 @@ async def cmd_queue(message: Message, bot: Bot) -> None:
             draft_id=int(row["id"]), full_name=row["full_name"] or "Пользователь", user_id=int(row["user_id"]),
             tg_username=row["tg_username"], cities=parse_route(row), travel_date=str(row["travel_date"]),
             cargo=str(row["cargo"]), phone=str(row["phone"] or ""), custom_username=row["custom_username"],
-            ad_type=row["ad_type"] or "carrier", funding=row["funding"],
+            ad_type=row["ad_type"] or "carrier", funding=row["funding"], description=row["description"],
         )
         try:
             await _send(bot, message.chat.id, f"{head}\n{await _readiness_line(row)}",
-                        markup=kb_admin(int(row["id"])))
+                        markup=kb_admin(int(row["id"]), bool(row["description"])))
         except Exception as ex:
             logger.warning("queue item %s failed: %s", row["id"], ex)
 

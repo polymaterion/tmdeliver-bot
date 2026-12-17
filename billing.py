@@ -140,6 +140,7 @@ async def init_schema(pool: asyncpg.Pool) -> None:
                 ("publishing_started_at", "TIMESTAMPTZ"),
                 ("status_changed_at", "TIMESTAMPTZ"),
                 ("last_error", "TEXT"),
+                ("description", "TEXT"),
             ):
                 await conn.execute(f"ALTER TABLE drafts ADD COLUMN IF NOT EXISTS {col} {ddl}")
 
@@ -365,12 +366,12 @@ async def create_draft(pool: asyncpg.Pool, d: dict[str, Any]) -> int:
             row = await conn.fetchrow(
                 """INSERT INTO drafts
                    (user_id,tg_username,custom_username,full_name,origin,destination,route,
-                    travel_date,cargo,phone,ad_type,status,funding,fingerprint,status_changed_at)
-                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,now())
+                    travel_date,cargo,phone,ad_type,status,funding,fingerprint,status_changed_at,description)
+                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,now(),$15)
                    RETURNING id""",
                 uid, d.get("tg_username"), custom_username, d["full_name"], cities[0], cities[-1],
                 json.dumps(cities, ensure_ascii=False), travel_date, d["cargo"], phone, ad_type,
-                status, funding, fingerprint)
+                status, funding, fingerprint, d.get("description"))
             return int(row["id"])
 
 
